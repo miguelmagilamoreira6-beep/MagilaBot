@@ -2,10 +2,15 @@
 const {
   default: makeWASocket,
   useMultiFileAuthState,
-  DisconnectReason
+  DisconnectReason,
+  downloadMediaMessage
 } = require("@whiskeysockets/baileys");
 
+const { Sticker, StickerTypes } =
+  require("wa-sticker-formatter");
+
 const pino = require("pino");
+const qrcode = require("qrcode-terminal");
 
 async function iniciarBot() {
   const { state, saveCreds } =
@@ -19,11 +24,9 @@ async function iniciarBot() {
 
   sock.ev.on("creds.update", saveCreds);
 
-  sock.ev.on("connection.update", (update) => {
-    const { connection, lastDisconnect, qr } = update;
-
+  sock.ev.on("connection.update", ({ connection, qr, lastDisconnect }) => {
     if (qr) {
-      console.log("QR Code disponível nos logs.");
+      qrcode.generate(qr, { small: true });
     }
 
     if (connection === "open") {
@@ -31,48 +34,72 @@ async function iniciarBot() {
     }
 
     if (connection === "close") {
-      const status = lastDisconnect?.error
-        ?.output?.statusCode;
+      const status = lastDisconnect?.error?.output?.statusCode;
 
       if (status !== DisconnectReason.loggedOut) {
         iniciarBot();
-      } else {
-        console.log("Sessão encerrada. Será necessário autenticar novamente.");
       }
     }
   });
 
   sock.ev.on("messages.upsert", async ({ messages }) => {
-    const msg = messages[0];
+    for (const msg of messages) {
+      if (!msg.message || msg.key.fromMe) continue;
 
-    if (!msg.message || msg.key.fromMe) return;
+      const jid = msg.key.remoteJid;
 
-    const jid = msg.key.remoteJid;
+      const texto =
+        msg.message.conversation ||
+        msg.message.extendedTextMessage?.text ||
+        "";
 
-    const texto =
-      msg.message.conversation ||
-      msg.message.extendedTextMessage?.text ||
-      "";
+      const comando = texto.trim().toLowerCase();
 
-    const comando = texto.trim().toLowerCase();
+      if (comando === "!ping") {
+        await sock.sendMessage(jid, {
+          text: "🏓 MagilaBot está online!"
+        });
+      }
 
-    if (comando === "!ping") {
-      await sock.sendMessage(jid, {
-        text: "🏓 MagilaBot está online!"
-      });
-    }
+      if (comando === "!menu") {
+        await sock.sendMessage(jid, {
+          text: "🤖 MAGILABOT\n\n!menu - Menu\n!ping - Testar bot\n\nEnvie uma imagem com a legenda !sticker para criar uma figurinha."
+        });
+      }
 
-    if (comando === "!menu") {
-      await sock.sendMessage(jid, {
-        text:
-          "🤖 MAGILABOT\n\n" +
-          "📌 COMANDOS DISPONÍVEIS\n\n" +
-          "!menu - Mostrar comandos\n" +
-          "!ping - Verificar funcionamento\n" +
-          "!sticker - Criar figurinha\n" +
-          "!toimg - Figurinha para imagem\n\n" +
-          "🚀 Desenvolvido por MagilaBot"
-      });
+      const imagem = msg.message.imageMessage;
+
+      if (imagem && imagem.caption?.trim().toLowerCase() === "!sticker") {
+        try {
+          await sock.sendMessage(jid, {
+            text: "⏳ Criando sua figurinha..."
+          });
+
+          const buffer = await downloadMediaMessage(
+            msg,
+            "buffer",
+            {},
+            { logger: pino({ level: "silent" }) }
+          );
+
+          const sticker = new Sticker(buffer, {
+            pack: "MagilaBot",
+            author: "MagilaBot",
+            type: StickerTypes.FULL,
+            quality: 70
+          });
+
+          await sock.sendMessage(jid, {
+            sticker: await sticker.toBuffer()
+          });
+
+        } catch (error) {
+          console.error(error);
+          await sock.sendMessage(jid, {
+            text: "❌ Não consegui criar a figurinha."
+          });
+        }
+      }
     }
   });
 }
